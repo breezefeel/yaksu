@@ -1122,37 +1122,37 @@ body {
               <div class="pay-desc">근막이완 포함</div>
             </label>
           </div>
-          <div class="pay-item pay-item--recommended">
-            <input type="radio" name="payment" id="payYsW2" value="약수|주2회 패키지|660000" checked>
+          <div class="pay-item">
+            <input type="radio" name="payment" id="payYsW2" value="약수|주2회 패키지|660000">
             <label for="payYsW2">
-              <span class="pay-badge">추천</span>
+              <span class="pay-badge-spacer" aria-hidden="true">·</span>
               <div class="pay-name">주2회 패키지</div>
               <div class="pay-price">660,000원</div>
               <div class="pay-desc">주 2회 · 8회</div>
             </label>
           </div>
-          <div class="pay-item pay-item--recommended">
+          <div class="pay-item">
             <input type="radio" name="payment" id="payYsW2f" value="약수|주2회 패키지(+근막이완)|760000">
             <label for="payYsW2f">
-              <span class="pay-badge">추천 · 근막이완</span>
+              <span class="pay-badge-spacer" aria-hidden="true">·</span>
               <div class="pay-name">주2회 패키지(+근막이완)</div>
               <div class="pay-price">760,000원</div>
               <div class="pay-desc">주 2회 · 8회</div>
             </label>
           </div>
-          <div class="pay-item">
-            <input type="radio" name="payment" id="payYsM3" value="약수|3개월 패키지|1920000">
+          <div class="pay-item pay-item--recommended">
+            <input type="radio" name="payment" id="payYsM3" value="약수|3개월 패키지|1920000" checked>
             <label for="payYsM3">
-              <span class="pay-badge-spacer" aria-hidden="true">·</span>
+              <span class="pay-badge">추천</span>
               <div class="pay-name">3개월 패키지</div>
               <div class="pay-price">1,920,000원</div>
               <div class="pay-desc">3개월 · 24회</div>
             </label>
           </div>
-          <div class="pay-item">
+          <div class="pay-item pay-item--recommended">
             <input type="radio" name="payment" id="payYsM3f" value="약수|3개월 패키지(+근막이완)|2160000">
             <label for="payYsM3f">
-              <span class="pay-badge-spacer" aria-hidden="true">·</span>
+              <span class="pay-badge">추천 · 근막이완</span>
               <div class="pay-name">3개월 패키지(+근막이완)</div>
               <div class="pay-price">2,160,000원</div>
               <div class="pay-desc">3개월 · 24회</div>
@@ -1343,16 +1343,16 @@ const YAKSU_PASS_SESSIONS = {
 
 const INCHEON_PAY = {
   '50': {
-    single1: { sessions: '1회', name: '1회 이용권', total: 45000, per: 45000 },
+    single1: { sessions: '1회', name: '1회', total: 45000, per: 45000 },
     weekly1: { sessions: '4회', name: '4회 이용권', total: 170000, per: 42500 },
-    weekly2: { sessions: '8회', name: '8회 이용권', recommended: true, total: 320000, per: 40000 },
-    month3: { sessions: '24회', name: '24회 이용권', total: 900000, per: 37500 },
+    weekly2: { sessions: '8회', name: '8회권', total: 320000, per: 40000 },
+    month3: { sessions: '24회', name: '24회권', recommended: true, total: 900000, per: 37500 },
   },
   '80': {
     single1: { sessions: '1회', name: '1회 이용권', total: 90000, per: 90000 },
     weekly1: { sessions: '4회', name: '4회 이용권', total: 340000, per: 85000 },
-    weekly2: { sessions: '8회', name: '8회 이용권', recommended: true, total: 620000, per: 77500 },
-    month3: { sessions: '24회', name: '24회 이용권', total: 1800000, per: 75000 },
+    weekly2: { sessions: '8회', name: '8회권', total: 620000, per: 77500 },
+    month3: { sessions: '24회', name: '24회권', recommended: true, total: 1740000, per: 72500 },
   },
 };
 
@@ -1702,8 +1702,8 @@ function onStoreBranchChange() {
   if (grid) grid.classList.toggle('instructor-grid--two', branch === '인천');
 
   if (branch === '약수') {
-    const ysW2 = document.getElementById('payYsW2');
-    if (ysW2 && !document.querySelector('#yaksuPayBlock input[name="payment"]:checked')) ysW2.checked = true;
+    const ysM3 = document.getElementById('payYsM3');
+    if (ysM3 && !document.querySelector('#yaksuPayBlock input[name="payment"]:checked')) ysM3.checked = true;
   }
   if (branch === '인천') renderIncheonPayGrid();
 
