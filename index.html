@@ -2974,7 +2974,7 @@ function finishSuccessfulSubmit_(data, json) {
 async function sendSubmitBody_(submitBody) {
   hideSubmitFailure_();
   showLoading('시트에 기록하는 중입니다…');
-  startLoadingCountdown('시트에 기록하는 중입니다…', 90);
+  startLoadingCountdown('시트에 기록하는 중입니다…', 20); // 2026-12-08 준규 님: 예상 20초
 
   var json = null;
   try {
