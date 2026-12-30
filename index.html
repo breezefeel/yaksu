@@ -6,7 +6,8 @@
 <meta name="robots" content="noindex,nofollow">
 <title>리:얼 Movement 회원 신청서</title>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@400;600;700&family=Noto+Sans+KR:wght@300;400;500;700&display=swap" rel="stylesheet">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
+<!-- html2canvas는 첫 화면 렌더를 막지 않도록 제출 시점에 동적으로 불러옵니다 (ensureHtml2CanvasLoaded_) -->
 
 <style>
 :root {
@@ -2899,6 +2900,9 @@ function updateSummaryDriveLink_(url, errMsg) {
 
 /** 시트 저장 후: 알림톡·드라이브 JPEG (완료 화면은 이미 표시된 상태) */
 function runPostSubmitBackground_(data) {
+  // 「처음으로」 카운트다운은 이미지 저장을 기다리지 않고 신청 성공 즉시 시작합니다.
+  window._driveSaveInFlight = true;
+  startReturnCountdown(30);
   if (!data.skipConfirmAlimtalk) {
     fetch(GAS_URL, {
       method: 'POST',
@@ -2940,7 +2944,7 @@ function runPostSubmitBackground_(data) {
       window._lastDriveSaveError = msg;
       updateSummaryDriveLink_('', msg);
     } finally {
-      startReturnCountdown(30);
+      window._driveSaveInFlight = false;
     }
   })();
 }
@@ -2972,10 +2976,40 @@ function finishSuccessfulSubmit_(data, json) {
   runPostSubmitBackground_(data);
 }
 
+/** html2canvas 지연 로드 — 첫 화면 렌더 차단 제거. 실패하면 호출부에서 저장 실패로 처리된다. */
+var _html2canvasLoadPromise = null;
+var HTML2CANVAS_SRC = 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js';
+function ensureHtml2CanvasLoaded_() {
+  if (typeof window.html2canvas === 'function') return Promise.resolve(window.html2canvas);
+  if (_html2canvasLoadPromise) return _html2canvasLoadPromise;
+  _html2canvasLoadPromise = new Promise(function (resolve, reject) {
+    var script = document.createElement('script');
+    script.src = HTML2CANVAS_SRC;
+    script.async = true;
+    script.onload = function () {
+      if (typeof window.html2canvas === 'function') {
+        resolve(window.html2canvas);
+      } else {
+        _html2canvasLoadPromise = null;
+        reject(new Error('신청서 이미지 라이브러리를 불러오지 못했습니다.'));
+      }
+    };
+    script.onerror = function () {
+      _html2canvasLoadPromise = null;
+      if (script.parentNode) script.parentNode.removeChild(script);
+      reject(new Error('신청서 이미지 라이브러리를 불러오지 못했습니다. 네트워크를 확인해 주세요.'));
+    };
+    document.head.appendChild(script);
+  });
+  return _html2canvasLoadPromise;
+}
+
 async function sendSubmitBody_(submitBody) {
   hideSubmitFailure_();
   showLoading('시트에 기록하는 중입니다…');
   startLoadingCountdown('시트에 기록하는 중입니다…', 20); // 2026-12-08 준규 님: 예상 20초
+  // 시트 기록을 기다리는 동안 html2canvas를 미리 받아 둡니다 (실패해도 제출에는 영향 없음).
+  try { ensureHtml2CanvasLoaded_().catch(function () {}); } catch (e) {}
 
   var json = null;
   try {
@@ -3137,7 +3171,7 @@ function showSuccess(data) {
 
   window._submittedData = data;
   window.scrollTo({ top: 0, behavior: 'smooth' });
-  // 「처음으로」카운트다운은 JPEG 저장 완료 후 submitForm 쪽에서 시작합니다.
+  // 「처음으로」카운트다운은 신청 성공 즉시 runPostSubmitBackground_에서 시작합니다.
 }
 
 // ══════════════════════════════════════════════════════
@@ -3146,6 +3180,7 @@ function showSuccess(data) {
 // 이후 JPEG base64 → GAS saveImageToDrive (image/jpeg)
 // ══════════════════════════════════════════════════════
 async function performPdfSave(data) {
+  var h2c = await ensureHtml2CanvasLoaded_();
   buildA4(data);
   await new Promise(function (r) { setTimeout(r, 500); });
 
@@ -3170,9 +3205,9 @@ async function performPdfSave(data) {
 
     var dpr = window.devicePixelRatio || 1;
     var scale = Math.max(2, dpr);
-    if (scale > 2.5) scale = 2.5;
+    if (scale > 2.0) scale = 2.0;
 
-    var generatedCanvas = await html2canvas(captureArea, {
+    var generatedCanvas = await h2c(captureArea, {
       scale: scale,
       width: actualWidth,
       height: actualHeight,
@@ -3187,7 +3222,7 @@ async function performPdfSave(data) {
       x: 0,
     });
 
-    var imageData = generatedCanvas.toDataURL('image/jpeg', 0.92).split(',')[1];
+    var imageData = generatedCanvas.toDataURL('image/jpeg', 0.85).split(',')[1];
 
     var res = await fetch(GAS_URL, {
       method: 'POST',
@@ -3218,13 +3253,18 @@ function startReturnCountdown(sec) {
   var remain = typeof sec === 'number' ? sec : 30;
   var btn = document.getElementById('returnBtn');
   function tick() {
-    if (btn) btn.textContent = '처음으로 돌아가기 (' + remain + '초)';
-    if (remain <= 0) {
-      clearInterval(_returnCountdownTimer);
-      returnToStartNow();
+    if (remain > 0) {
+      if (btn) btn.textContent = '처음으로 돌아가기 (' + remain + '초)';
+      remain -= 1;
       return;
     }
-    remain -= 1;
+    // 카운트다운이 끝났는데도 신청서 JPEG 저장이 아직 진행 중이면 새로고침으로 끊지 않고 기다립니다.
+    if (window._driveSaveInFlight) {
+      if (btn) btn.textContent = '처음으로 돌아가기 (신청서 저장 마무리 중…)';
+      return;
+    }
+    clearInterval(_returnCountdownTimer);
+    returnToStartNow();
   }
   tick();
   _returnCountdownTimer = setInterval(tick, 1000);
