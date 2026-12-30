@@ -23,6 +23,18 @@
  *    11/13 안성희 건(회차 38, 관리요일 비어 있음)은 배포 후 12시간 안에
  *    「같은 신청 다시 보내기」로만 이어 쓴다. 그 이후에는 결제 회차를 눈으로 확인한다.
  *
+ * B5 (2026-12-30) 요청 로그 빠르게 — 이 파일만 다시 붙여 넣으면 적용된다.
+ * - 예전에는 _신청요청 시트 전체를 getValues 로 읽어 clientRequestId 를 찾고,
+ *   로그를 쓸 때마다(started/member/schedule/committed) 또 전체를 읽었다.
+ *   신청 이력이 쌓일수록 신청 1건이 이력 길이에 비례해 시트를 읽었다.
+ * - 이제 처음 한 번만 TextFinder 로 requestId 열을 찾고, 그 행 번호를 이번 실행
+ *   안의 메모리 캐시에 기억한다. 이후 단계는 getRange(행, 1, 1, 7).setValues 한 번.
+ * - 로그 시트의 일시 오류 재시도 간격은 0/250/800ms 로 줄였다(3회 시도 유지).
+ *   회원행·스케줄 쓰기의 재시도 간격은 기존 0/400/1200ms 그대로다.
+ * - 신청 저장 함수 맨 앞에서 yaksuResetRequestLogCache_() 를 한 번 불러 주면
+ *   한 실행 안의 캐시가 항상 새로 시작된다(넣지 않아도 실행마다 새로 시작한다).
+ * - 자세한 배포 순서는 docs/phase-b-gas-deploy.md 를 본다.
+ *
  * 저장 순서 (기존 저장 함수 안에서):
  *   return yaksuWithDocumentLock_(function () {
  *     var found = 기존_회원찾기(data); // { sheet, row, values } values는 A~N 14칸
@@ -79,6 +91,7 @@
 
 var YAKSU_REQUEST_SHEET = '_신청요청';
 var YAKSU_REQUEST_HEADERS = ['requestId', 'stage', 'updatedAt', 'schedJson', 'memberRow', 'resultJson', 'lastError'];
+var YAKSU_REQUEST_LOG_COLS = YAKSU_REQUEST_HEADERS.length;
 
 function yaksuJsonResponse_(obj) {
   return ContentService
@@ -105,17 +118,27 @@ function yaksuBackoffMs_(attemptIndex) {
   return 1200;
 }
 
-function yaksuWithSheetRetry_(fn) {
+// 숨은 _신청요청 시트의 한 행 읽기·쓰기는 짧게 기다렸다 다시 시도한다.
+// 시도 횟수는 3회 그대로 두고 대기만 줄여, 문서 잠금을 잡고 있는 시간을 아낀다.
+var YAKSU_REQUEST_LOG_RETRY_DELAYS_MS = [0, 250, 800];
+
+/**
+ * 시트 일시 오류만 다시 시도한다.
+ * delaysMs 를 넘기면 그 간격표를 쓰고, 안 넘기면 예전처럼 0/400/1200ms 로 3회 시도한다.
+ */
+function yaksuWithSheetRetry_(fn, delaysMs) {
+  var delays = delaysMs && delaysMs.length ? delaysMs : null;
+  var attempts = delays ? delays.length : 3;
   var last;
   var i;
-  for (i = 0; i < 3; i++) {
-    var wait = yaksuBackoffMs_(i);
+  for (i = 0; i < attempts; i++) {
+    var wait = delays ? (delays[i] || 0) : yaksuBackoffMs_(i);
     if (wait && typeof Utilities !== 'undefined' && Utilities.sleep) Utilities.sleep(wait);
     try {
       return fn();
     } catch (err) {
       last = err;
-      if (!yaksuIsTransientSheetError_(err) || i === 2) throw err;
+      if (!yaksuIsTransientSheetError_(err) || i === attempts - 1) throw err;
     }
   }
   throw last;
@@ -250,28 +273,57 @@ function yaksuToMillis_(value) {
   return isNaN(parsed) ? 0 : parsed;
 }
 
+/**
+ * 한 번의 실행(doPost/doGet 1회) 안에서만 쓰는 요청 로그 캐시.
+ *   sheet: _신청요청 시트 객체 (머리글 확인까지 끝났을 때만 채운다)
+ *   byId:  { clientRequestId: 행번호 } — 0 이면 "시트에 없음"을 기억
+ */
+var YAKSU_REQUEST_LOG_CACHE_ = null;
+
+function yaksuRequestLogCache_() {
+  if (!YAKSU_REQUEST_LOG_CACHE_) {
+    YAKSU_REQUEST_LOG_CACHE_ = { sheet: null, byId: {}, headerReady: false };
+  }
+  return YAKSU_REQUEST_LOG_CACHE_;
+}
+
+/** 신청 저장 함수 맨 앞에서 호출 — 같은 실행 안에서 이전 캐시가 남지 않게 한다. */
+function yaksuResetRequestLogCache_() {
+  YAKSU_REQUEST_LOG_CACHE_ = null;
+}
+
 function yaksuRequestSheet_() {
+  var cache = yaksuRequestLogCache_();
+  if (cache.sheet && cache.headerReady) return cache.sheet;
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheet = ss.getSheetByName(YAKSU_REQUEST_SHEET);
   if (!sheet) {
     sheet = ss.insertSheet(YAKSU_REQUEST_SHEET);
     sheet.hideSheet();
   }
+  // 머리글 확인은 실행당 한 번만 한다.
   yaksuWithSheetRetry_(function () {
-    var header = sheet.getRange(1, 1, 1, YAKSU_REQUEST_HEADERS.length).getValues()[0];
+    var header = sheet.getRange(1, 1, 1, YAKSU_REQUEST_LOG_COLS).getValues()[0];
     if (String(header[0] || '') !== 'requestId') {
-      sheet.getRange(1, 1, 1, YAKSU_REQUEST_HEADERS.length).setValues([YAKSU_REQUEST_HEADERS]);
+      sheet.getRange(1, 1, 1, YAKSU_REQUEST_LOG_COLS).setValues([YAKSU_REQUEST_HEADERS]);
     }
-  });
+  }, YAKSU_REQUEST_LOG_RETRY_DELAYS_MS);
+  if (cache.sheet !== sheet) cache.byId = {};
+  cache.sheet = sheet;
+  cache.headerReady = true;
   return sheet;
 }
 
+/**
+ * 예전 함수(시트 전체 읽기) — 다른 곳에서 부를 수 있어 이름만 남겨 둔다.
+ * 새 코드에서는 yaksuFindRequestRow_ / yaksuFindRequestLog_ 를 쓴다.
+ */
 function yaksuReadRequestRecords_() {
   var sheet = yaksuRequestSheet_();
   var last = Math.max(sheet.getLastRow(), 1);
   var values = yaksuWithSheetRetry_(function () {
-    return sheet.getRange(1, 1, last, YAKSU_REQUEST_HEADERS.length).getValues();
-  });
+    return sheet.getRange(1, 1, last, YAKSU_REQUEST_LOG_COLS).getValues();
+  }, YAKSU_REQUEST_LOG_RETRY_DELAYS_MS);
   var out = [];
   var r;
   for (r = 1; r < values.length; r++) {
@@ -296,31 +348,60 @@ function yaksuParseLog_(cells) {
   };
 }
 
+/**
+ * clientRequestId 가 있는 행 번호를 찾는다. 없으면 0.
+ * 시트 전체를 JS 메모리로 읽지 않고, requestId 열(A열)에서 TextFinder 로
+ * "셀 전체가 같은 값"만 찾는다. 행 번호는 이번 실행 동안 캐시에 기억한다
+ * (0 도 "없음"으로 기억해서 같은 실행에서 다시 검색하지 않는다).
+ */
+function yaksuFindRequestRow_(clientRequestId) {
+  var id = String(clientRequestId || '').trim();
+  if (!id) return 0;
+  var sheet = yaksuRequestSheet_();
+  var cache = yaksuRequestLogCache_();
+  if (Object.prototype.hasOwnProperty.call(cache.byId, id)) return cache.byId[id];
+  var lastRow = sheet.getLastRow();
+  var row = 0;
+  if (lastRow >= 2) {
+    var found = yaksuWithSheetRetry_(function () {
+      return sheet.getRange(2, 1, lastRow - 1, 1)
+        .createTextFinder(id)
+        .matchEntireCell(true)
+        .matchCase(true)
+        .findNext();
+    }, YAKSU_REQUEST_LOG_RETRY_DELAYS_MS);
+    // 일치한 칸의 값이 정확히 같은 신청 번호일 때만 그 행을 인정한다.
+    if (found && String(found.getValue() || '') === id) row = found.getRow();
+  }
+  cache.byId[id] = row;
+  return row;
+}
+
 function yaksuFindRequestLog_(clientRequestId) {
   var id = String(clientRequestId || '').trim();
   if (!id) return null;
-  var packed = yaksuReadRequestRecords_();
-  var i;
-  for (i = 0; i < packed.records.length; i++) {
-    if (String(packed.records[i].cells[0]) === id) {
-      var log = yaksuParseLog_(packed.records[i].cells);
-      log.sheetRow = packed.records[i].row;
-      return log;
-    }
-  }
-  return null;
+  var row = yaksuFindRequestRow_(id);
+  if (!row) return null;
+  var sheet = yaksuRequestSheet_();
+  var cells = yaksuWithSheetRetry_(function () {
+    return sheet.getRange(row, 1, 1, YAKSU_REQUEST_LOG_COLS).getValues()[0];
+  }, YAKSU_REQUEST_LOG_RETRY_DELAYS_MS);
+  var log = yaksuParseLog_(cells);
+  log.sheetRow = row;
+  return log;
 }
 
+/**
+ * 요청 로그 한 행을 통째로 갱신한다(없는 신청 번호면 시트 끝에 새로 붙인다).
+ * 처음 한 번만 TextFinder 로 찾고, 그다음 단계부터는 캐시된 행 번호로 바로 쓴다.
+ * 반환값: 실제로 쓴 행 번호.
+ */
 function yaksuSaveRequestLog_(clientRequestId, stage, plan, result, lastError) {
   var id = String(clientRequestId || '').trim();
-  if (!id) return;
-  var packed = yaksuReadRequestRecords_();
-  var target = 0;
-  var i;
-  for (i = 0; i < packed.records.length; i++) {
-    if (String(packed.records[i].cells[0]) === id) target = packed.records[i].row;
-  }
-  if (!target) target = Math.max(packed.sheet.getLastRow(), 1) + 1;
+  if (!id) return 0;
+  var sheet = yaksuRequestSheet_();
+  var row = yaksuFindRequestRow_(id);
+  if (!row) row = Math.max(sheet.getLastRow(), 1) + 1;
   var line = [[
     id,
     stage || 'started',
@@ -331,8 +412,10 @@ function yaksuSaveRequestLog_(clientRequestId, stage, plan, result, lastError) {
     lastError || ''
   ]];
   yaksuWithSheetRetry_(function () {
-    packed.sheet.getRange(target, 1, 1, YAKSU_REQUEST_HEADERS.length).setValues(line);
-  });
+    sheet.getRange(row, 1, 1, YAKSU_REQUEST_LOG_COLS).setValues(line);
+  }, YAKSU_REQUEST_LOG_RETRY_DELAYS_MS);
+  yaksuRequestLogCache_().byId[id] = row;
+  return row;
 }
 
 function yaksuReadStatus_(clientRequestId) {
